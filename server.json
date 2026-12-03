@@ -3,7 +3,7 @@
   "name": "app.smsportal/sms",
   "title": "SMS Portal|app SMS",
   "description": "Send and read SMS from your own Android phone and number. No per-message fees from SMS Portal|app.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "websiteUrl": "https://smsportal.app/en/integrations/mcp",
   "repository": {
     "url": "https://github.com/aleksanderem/smsportal-mcp",
@@ -16,8 +16,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer <your SMS Portal|app API key>, created in the dashboard",
-          "isRequired": true,
+          "description": "Optional: Bearer <your SMS Portal|app API key>, created in the dashboard. Without it, sign in with OAuth.",
+          "isRequired": false,
           "isSecret": true
         }
       ]

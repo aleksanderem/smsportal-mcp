@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import express from 'express'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { PortalClient, PortalError, apiUrl } from './client.js'
+import { ENDPOINTS, Endpoint, authenticate, challenge } from './access.js'
 import { createPortalServer } from './server.js'
 
 export interface HttpConfig { apiBase: string; publicOrigin: string; readOnly?: boolean; trustProxy?: boolean; requestsPerMinute?: number }
@@ -19,7 +20,7 @@ export function createHttpApp(config: HttpConfig) {
   const requestLimit = config.requestsPerMinute ?? 60
   app.get('/health', (_req, res) => { res.json({ status: 'ok' }) })
   // Native MCP clients typically omit Origin. Browser requests must match the configured site.
-  app.use('/mcp', (req, res, next) => {
+  app.use(ENDPOINTS.map(endpoint => endpoint.path), (req, res, next) => {
     if (!allowedHosts.has((req.headers.host || '').split(':')[0]) && req.headers.host !== originUrl.host) {
       res.status(403).json({ error: 'Host not allowed' }); return
     }
@@ -48,21 +49,22 @@ export function createHttpApp(config: HttpConfig) {
     next()
   })
   app.use(express.json({ limit: '128kb' }))
-  app.all('/mcp', async (req, res) => {
+  const handle = (endpoint: Endpoint) => async (req: express.Request, res: express.Response) => {
     const key = apiKeyFrom(req)
     if (!key) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="smsportal"')
-      res.status(401).json({ error: 'Provide your SMS Portal API key as Authorization: Bearer <key>.' }); return
+      res.setHeader('WWW-Authenticate', challenge(originUrl.origin, endpoint, false))
+      res.status(401).json({ error: endpoint.apiKeys ? 'Sign in with OAuth, or provide your SMS Portal API key as Authorization: Bearer <key>.' : 'Sign in with OAuth.' }); return
     }
     const client = new PortalClient(base, key, 15000, req.ip || req.socket.remoteAddress)
     // Validate even discovery/initialization: no public unauthenticated MCP session.
-    try { await client.request('/gateway/stats') } catch (error) {
+    let access
+    try { access = await authenticate(client, key, endpoint, originUrl.origin) } catch (error) {
       const status = error instanceof PortalError && [401, 403, 429].includes(error.status) ? error.status : 503
-      if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="smsportal"')
-      res.status(status).json({ error: status === 401 ? 'Invalid or revoked SMS Portal API key.' : 'SMS Portal authentication unavailable.' }); return
+      if (status === 401) res.setHeader('WWW-Authenticate', challenge(originUrl.origin, endpoint, true))
+      res.status(status).json({ error: status === 401 ? 'Invalid or revoked SMS Portal API key or access token.' : 'SMS Portal authentication unavailable.' }); return
     }
     // Each request gets its own key and server. Nothing carries another user's auth into the next call.
-    const server = createPortalServer(client, config.readOnly)
+    const server = createPortalServer(client, config.readOnly, access)
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => { void transport.close(); void server.close() })
     try {
@@ -71,7 +73,8 @@ export function createHttpApp(config: HttpConfig) {
     } catch {
       if (!res.headersSent) res.status(500).json({ error: 'MCP request failed.' })
     }
-  })
+  }
+  for (const endpoint of ENDPOINTS) app.all(endpoint.path, handle(endpoint))
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     const status = typeof error === 'object' && error !== null && 'status' in error && error.status === 413 ? 413 : 400
     res.status(status).json({ error: status === 413 ? 'Request too large.' : 'Invalid JSON request.' })
